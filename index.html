@@ -72,7 +72,7 @@
   }
 
   /* Segmented */
-  .seg { display: flex; background: var(--card2); border-radius: 10px; padding: 2px; gap: 2px; }
+  .seg { display: grid; grid-template-columns: repeat(3, 1fr); background: var(--card2); border-radius: 10px; padding: 2px; gap: 2px; }
   .seg input { position: absolute; opacity: 0; pointer-events: none; }
   .seg label {
     flex: 1; min-width: 0; text-align: center; padding: 10px 2px;
@@ -92,6 +92,19 @@
     font-size: 13px; color: var(--sub); line-height: 1.6; margin-bottom: 14px;
   }
   .preview b { font-size: 17px; font-variant-numeric: tabular-nums; }
+
+  /* 今月の集計 */
+  .kou-top { display: flex; justify-content: space-between; align-items: baseline; font-size: 15px; font-weight: 600; }
+  .kou-num { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .bar { height: 8px; background: var(--card2); border-radius: 4px; overflow: hidden; margin: 8px 0 6px; }
+  .bar-in { height: 100%; width: 0; background: var(--blue); border-radius: 4px; transition: width .2s; }
+  .bar-in.full { background: var(--red); }
+  .kou-sub { font-size: 12px; color: var(--sub); line-height: 1.5; }
+  .cells { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 14px; }
+  .cell { background: var(--card2); border-radius: 10px; padding: 10px 4px; text-align: center; min-width: 0; }
+  .cell .n { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .cell .l { font-size: 11px; color: var(--sub); margin-top: 2px; }
+  .zero { color: var(--sub); }
 
   button { font-family: inherit; }
   .btn-add {
@@ -160,6 +173,20 @@
   </div>
 
   <div class="card">
+    <h2 id="sumTitle">今月の集計</h2>
+    <div>
+      <div class="kou-top"><span>公休</span><span class="kou-num" id="kouNum">0 / 9日</span></div>
+      <div class="bar"><div class="bar-in" id="kouBar"></div></div>
+      <div class="kou-sub" id="kouSub"></div>
+    </div>
+    <div class="cells">
+      <div class="cell"><div class="n" id="cHalf">0</div><div class="l">半休（回）</div></div>
+      <div class="cell"><div class="n" id="cPaid">0</div><div class="l">有休（日）</div></div>
+      <div class="cell"><div class="n" id="cWfh">0</div><div class="l">在宅（日）</div></div>
+    </div>
+  </div>
+
+  <div class="card">
     <h2>勤務を記録</h2>
 
     <div class="field">
@@ -171,12 +198,15 @@
       <label class="t">勤務区分</label>
       <div class="seg" id="typeSeg">
         <input type="radio" name="type" id="t_full" value="full" checked><label for="t_full">全日出勤</label>
-        <input type="radio" name="type" id="t_pm" value="pm"><label for="t_pm">午後半休</label>
+        <input type="radio" name="type" id="t_wfh" value="wfh"><label for="t_wfh">在宅</label>
         <input type="radio" name="type" id="t_ot" value="ot"><label for="t_ot">時間外対応</label>
+        <input type="radio" name="type" id="t_pm" value="pm"><label for="t_pm">午後半休</label>
+        <input type="radio" name="type" id="t_kou" value="koukyu"><label for="t_kou">公休</label>
+        <input type="radio" name="type" id="t_yuu" value="yuukyu"><label for="t_yuu">有休</label>
       </div>
     </div>
 
-    <div class="times">
+    <div class="times" id="times">
       <div class="field">
         <label class="t">開始時刻</label>
         <div class="tp">
@@ -223,11 +253,16 @@
   var KEY = 'flexTracker.v1';
 
   // 区分ごとの設定
+  // off: true は時刻入力なし・過不足0分の休み区分
   var TYPES = {
-    full: { name: '全日出勤', base: 480, brk: 60, start: '09:00', end: '18:00' },
-    pm:   { name: '午後半休', base: 240, brk: 30, start: '12:00', end: '16:45' },
-    ot:   { name: '時間外対応', base: 0,   brk: 0,  start: '18:00', end: '19:00' }
+    full:   { name: '全日出勤',   base: 480, brk: 60, start: '09:00', end: '18:00' },
+    wfh:    { name: '在宅',       base: 480, brk: 60, start: '09:00', end: '18:00' },
+    pm:     { name: '午後半休',   base: 240, brk: 30, start: '12:00', end: '16:45' },
+    ot:     { name: '時間外対応', base: 0,   brk: 0,  start: '18:00', end: '19:00' },
+    koukyu: { name: '公休',       off: true },
+    yuukyu: { name: '有休',       off: true }
   };
+  var LIMIT = 9; // 公休の月上限（日）。半休1回＝0.5日分
 
   var $ = function (id) { return document.getElementById(id); };
   var WD = ['日', '月', '火', '水', '木', '金', '土'];
@@ -250,7 +285,8 @@
   function toMin(hhmm) { var p = hhmm.split(':'); return (+p[0]) * 60 + (+p[1]); }
 
   function calc(type, start, end) {
-    var t = TYPES[type];
+    var t = TYPES[type] || TYPES.full;
+    if (t.off) return { stay: 0, worked: 0, delta: 0, brk: 0, base: 0 };
     var s = toMin(start), e = toMin(end);
     if (e < s) e += 1440;               // 日跨ぎ（夜勤など）
     var stay = e - s;
@@ -266,6 +302,23 @@
   }
   function fmtSigned(min) {           // +h:mm / −h:mm
     return (min < 0 ? '\u2212' : '+') + fmtHM(min);
+  }
+  function fmtDays(x) {               // 7 / 7.5
+    return x % 1 === 0 ? String(x) : x.toFixed(1);
+  }
+
+  // 指定した月（YYYY-MM）の日数集計
+  function stats(data, ym) {
+    var s = { koukyu: 0, half: 0, paid: 0, wfh: 0 };
+    data.forEach(function (it) {
+      if (it.date.slice(0, 7) !== ym) return;
+      if (it.type === 'koukyu') s.koukyu++;
+      else if (it.type === 'pm') s.half++;
+      else if (it.type === 'yuukyu') s.paid++;
+      else if (it.type === 'wfh') s.wfh++;
+    });
+    s.used = s.koukyu + s.half / 2;   // 公休の使用日数（半休2回＝1日）
+    return s;
   }
 
   /* ---------- UI setup ---------- */
@@ -297,19 +350,39 @@
 
   function applyDefaults() {
     var t = TYPES[curType()];
-    setTimes(t.start, t.end);
+    if (!t.off) setTimes(t.start, t.end);
     updatePreview();
   }
 
   function updatePreview() {
     var type = curType();
+    var T = TYPES[type];
+    $('times').style.display = T.off ? 'none' : '';
+
+    if (T.off) {
+      var msg = '時刻の入力は不要です。過不足時間には影響しません（+0:00）。';
+      if (type === 'koukyu') {
+        var ym = ($('date').value || todayStr()).slice(0, 7);
+        var u = stats(load(), ym).used;
+        msg += '<br>' + (+ym.slice(5, 7)) + '月の公休：' + fmtDays(u) + ' → ' + fmtDays(u + 1) + ' / ' + LIMIT + '日';
+      }
+      $('preview').innerHTML = msg;
+      return;
+    }
+
     var r = calc(type, getStart(), getEnd());
     var cls = r.delta < 0 ? 'neg' : 'pos';
     var brkTxt = r.brk ? '休憩 ' + r.brk + '分を控除' : '休憩の自動控除なし';
-    $('preview').innerHTML =
+    var html =
       '滞在 ' + fmtHM(r.stay) + '　/　' + brkTxt + '<br>' +
       '実労働 ' + fmtHM(r.worked) + '　/　基準 ' + fmtHM(r.base) + '<br>' +
       '過不足 <b class="' + cls + '">' + fmtSigned(r.delta) + '</b>';
+    if (type === 'pm') {
+      var ym2 = ($('date').value || todayStr()).slice(0, 7);
+      var u2 = stats(load(), ym2).used;
+      html += '<br>半休1回＝公休0.5日分（' + fmtDays(u2) + ' → ' + fmtDays(u2 + 0.5) + ' / ' + LIMIT + '日）';
+    }
+    $('preview').innerHTML = html;
   }
 
   /* ---------- Render ---------- */
@@ -336,6 +409,19 @@
     tv.textContent = fmtSigned(total);
     tv.className = 'value ' + (total < 0 ? 'neg' : 'pos');
 
+    // 今月の集計（公休・半休・有休・在宅）
+    var st = stats(data, nowMonth);
+    var left = Math.max(0, LIMIT - st.used);
+    $('sumTitle').textContent = (+nowMonth.slice(5, 7)) + '月の集計';
+    $('kouNum').textContent = fmtDays(st.used) + ' / ' + LIMIT + '日';
+    $('kouNum').className = 'kou-num' + (st.used >= LIMIT ? ' neg' : '');
+    $('kouBar').style.width = Math.min(100, st.used / LIMIT * 100) + '%';
+    $('kouBar').className = 'bar-in' + (st.used >= LIMIT ? ' full' : '');
+    $('kouSub').textContent = '残り ' + fmtDays(left) + '日（公休 ' + st.koukyu + '日 ＋ 半休 ' + st.half + '回 ÷ 2）';
+    $('cHalf').textContent = st.half;
+    $('cPaid').textContent = st.paid;
+    $('cWfh').textContent = st.wfh;
+
     var list = $('list');
     if (!data.length) {
       list.innerHTML = '<div class="empty">まだ記録がありません</div>';
@@ -355,13 +441,19 @@
       var p = it.date.split('-');
       var wd = WD[new Date(+p[0], +p[1] - 1, +p[2]).getDay()];
       var dateLabel = p[0] + '/' + p[1] + '/' + p[2] + '（' + wd + '）';
+      var meta = t.off
+        ? t.name
+        : t.name + '　' + it.start + '〜' + it.end + '　実働' + fmtHM(r.worked);
+      var deltaHtml = t.off
+        ? '<div class="delta zero">±0:00</div>'
+        : '<div class="delta ' + (r.delta < 0 ? 'neg' : 'pos') + '">' + fmtSigned(r.delta) + '</div>';
       html +=
         '<div class="item">' +
           '<div class="main">' +
             '<div class="date">' + dateLabel + '</div>' +
-            '<div class="meta">' + t.name + '　' + it.start + '〜' + it.end + '　実働' + fmtHM(r.worked) + '</div>' +
+            '<div class="meta">' + meta + '</div>' +
           '</div>' +
-          '<div class="delta ' + (r.delta < 0 ? 'neg' : 'pos') + '">' + fmtSigned(r.delta) + '</div>' +
+          deltaHtml +
           '<button class="del" data-id="' + it.id + '" aria-label="削除">✕</button>' +
         '</div>';
     });
@@ -394,7 +486,7 @@
     ['sh', 'sm', 'eh', 'em'].forEach(function (id) {
       $(id).addEventListener('change', updatePreview);
     });
-    $('date').addEventListener('change', function () { $('err').textContent = ''; });
+    $('date').addEventListener('change', function () { $('err').textContent = ''; updatePreview(); });
 
     $('add').addEventListener('click', function () {
       var date = $('date').value;
@@ -406,16 +498,32 @@
         err.textContent = 'この日付はすでに登録されています。履歴の✕で削除してから登録し直してください。';
         return;
       }
+      var type = curType();
+      var T = TYPES[type];
+
+      // 公休の月上限チェック（公休＝+1日、半休＝+0.5日）
+      var inc = type === 'koukyu' ? 1 : (type === 'pm' ? 0.5 : 0);
+      if (inc) {
+        var ym = date.slice(0, 7);
+        var used = stats(data, ym).used;
+        if (used + inc > LIMIT) {
+          err.textContent = (+ym.slice(5, 7)) + '月の公休は上限の' + LIMIT + '日に達しているため登録できません（現在 ' +
+            fmtDays(used) + '日、この登録で ' + fmtDays(used + inc) + '日）。';
+          return;
+        }
+      }
+
       err.textContent = '';
       data.push({
         id: Date.now() + Math.floor(Math.random() * 1000),
         date: date,
-        type: curType(),
-        start: getStart(),
-        end: getEnd()
+        type: type,
+        start: T.off ? '' : getStart(),
+        end: T.off ? '' : getEnd()
       });
       save(data);
       render();
+      updatePreview();
     });
 
     $('list').addEventListener('click', function (e) {
@@ -425,6 +533,7 @@
       ask('この記録を削除しますか？', '削除', function () {
         save(load().filter(function (it) { return it.id !== id; }));
         render();
+        updatePreview();
       });
     });
 
